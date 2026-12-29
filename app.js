@@ -217,12 +217,62 @@ async function boot(){
 }
 
 function renderNoAccess(){
+  try{
+    const c = document.cookie.split('; ').find(x=>x.startsWith('equipo_ruta='));
+    const destino = c && rutaDeAcceso(location.pathname.replace(/[^/]*$/, '') + decodeURIComponent(c.slice(12)));
+    if(destino && !sessionStorage.getItem('equipo_ruta_intento')){ sessionStorage.setItem('equipo_ruta_intento', '1'); location.replace(destino); return; }
+  }catch(e){}
+  // Se ve cuando la app se abre sin link (por ejemplo, el ícono del iPhone guardado sin el acceso):
+  // basta con pegar el link una vez y este celular lo recuerda.
   $('#app').innerHTML = `
     <div class="gate"><div class="gate-card">
       <div class="crown-big">${logoHTML(44)}</div>
       <h2>Equipo creativo</h2>
-      <p>Este acceso requiere un link válido. Si eres parte del equipo, pide tu link de acceso al administrador.</p>
+      <p>Pega el link de acceso que te enviaron (puedes pegar el mensaje completo). Solo hay que hacerlo una vez en este celular.</p>
+      <form id="acc-form" autocomplete="off" style="display:flex;flex-direction:column;gap:10px;margin-top:16px;">
+        <textarea id="acc-link" rows="3" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Pega aquí tu link" aria-label="Link de acceso" style="width:100%;min-height:76px;padding:10px 14px;border:1px solid var(--line-strong);border-radius:14px;background:var(--glass-2,var(--panel));color:var(--ink);font-size:15px;line-height:1.4;resize:none;"></textarea>
+        <button type="button" class="btn secondary" id="acc-pegar">Pegar el link copiado</button>
+        <button type="submit" class="btn" id="acc-entrar">Entrar</button>
+      </form>
+      <p id="acc-msg" role="status" style="min-height:1.5em;margin-top:10px;"></p>
+      <p style="font-size:13px;">¿No tienes link? Pídelo al administrador.</p>
     </div></div>`;
+  const inp = $('#acc-link'), msg = $('#acc-msg');
+  const entrar = (texto)=>{
+    const destino = rutaDeAcceso(texto != null ? texto : inp.value);
+    if(!destino){ msg.textContent = inp.value.trim() ? 'Ese no parece un link de acceso del equipo. Copia el link completo del mensaje.' : 'Primero pega tu link.'; inp.focus(); return; }
+    msg.textContent = 'Entrando…';
+    location.replace(destino);
+  };
+  $('#acc-form').onsubmit = e=>{ e.preventDefault(); entrar(); };
+  inp.addEventListener('keydown', e=>{ if(e.key==='Enter' && !e.shiftKey){ e.preventDefault(); entrar(); } });
+  $('#acc-pegar').onclick = async ()=>{
+    try{ const t = await navigator.clipboard.readText(); if(t){ inp.value = t; entrar(t); return; } }catch(e){}
+    msg.textContent = 'Mantén presionado el recuadro y toca «Pegar».'; inp.focus();
+  };
+}
+// Del texto pegado saca solo un link de acceso de esta misma app (nunca lleva a otro sitio).
+function rutaDeAcceso(texto){
+  const t = String(texto||'').trim(); if(!t) return null;
+  const m = t.match(/https?:\/\/[^\s<>"']+/i);
+  let u; try{ u = new URL(m ? m[0].replace(/[).,;»”]+$/,'') : (t.startsWith('?') ? location.pathname + t : t), location.href); }catch(e){ return null; }
+  if(u.origin !== location.origin) return null;
+  const pagina = u.pathname.split('/').pop();
+  if(!/^equipo-creativo(-admin)?\.html$/.test(pagina)) return null;
+  const aqui = location.pathname.replace(/[^/]*$/, '');
+  if(u.pathname.replace(/[^/]*$/, '') !== aqui) return null;
+  const p = u.searchParams, q = new URLSearchParams();
+  const tok = v => /^[A-Za-z0-9_-]{6,200}$/.test(v||'');
+  if(p.has('aprendiz')){
+    const v = p.get('aprendiz') || '', uuid = v.match(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+    const id = uuid ? uuid[0] : v; if(!/^[0-9a-f-]{8,64}$/i.test(id)) return null; q.set('aprendiz', id);
+  }
+  else if(p.get('vista')==='jefe'){ if(!tok(p.get('k'))) return null; q.set('vista','jefe'); q.set('k', p.get('k')); }
+  else if(p.get('solicitar')==='1'){ if(!tok(p.get('k'))) return null; q.set('solicitar','1'); q.set('k', p.get('k')); }
+  else if(p.get('admin')==='1'){ q.set('admin','1'); }
+  else if(pagina !== 'equipo-creativo-admin.html') return null;
+  const s = q.toString();
+  return aqui + pagina + (s ? '?' + s : '');
 }
 
 function renderAdminGate(){
@@ -2111,6 +2161,18 @@ function renderAdminLinks(){
   window.esStandalone = function(){ return (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true; };
   window.esIOS = function(){ return /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); };
 
+  // iPhone/iPad: la app instalada abre la dirección base (sin el link de cada persona) y no ve lo guardado en Safari,
+  // pero sí recibe una copia de las cookies (iOS 17.2+). Se guarda el acceso en una cookie para entrar directo;
+  // si no está, la app pide pegar el link (renderNoAccess). El link de dirección y el de solicitudes no van en cookie.
+  try{
+    const pa = new URLSearchParams(location.search), pag = location.pathname.split('/').pop();
+    let ruta = '';
+    if(pa.has('aprendiz') && /^[0-9a-f-]{8,64}$/i.test(pa.get('aprendiz'))) ruta = 'equipo-creativo.html?aprendiz=' + pa.get('aprendiz');
+    else if(pa.get('admin')==='1') ruta = 'equipo-creativo.html?admin=1';
+    else if(pag === 'equipo-creativo-admin.html' && !location.search) ruta = 'equipo-creativo-admin.html';
+    if(ruta) document.cookie = 'equipo_ruta=' + encodeURIComponent(ruta) + '; max-age=31536000; path=' + location.pathname.replace(/[^/]*$/, '') + '; SameSite=Lax' + (location.protocol==='https:' ? '; Secure' : '');
+  }catch(e){}
+
   window.mostrarAyudaInstalar = function(){
     const ua = navigator.userAgent, ios = esIOS(), android = /android/i.test(ua);
     const edge = /edg\//i.test(ua), firefox = /firefox|fxios/i.test(ua);
@@ -2127,6 +2189,11 @@ function renderAdminLinks(){
       <p class="hint">Se instala con el acceso del link que tienes abierto, así que ábrela con el tuyo. Después se abre en su propia ventana o a pantalla completa, como cualquier app, y se mantiene en línea.</p>
       <div class="modal-actions"><button class="btn" id="pwa-ok">Entendido</button></div></div></div>`);
     document.body.appendChild(o);
+    if(ios && /[?&](aprendiz|admin|vista|solicitar)=/.test(location.search)){
+      try{ navigator.clipboard.writeText(location.href.split('#')[0]).then(()=>{
+        const h = o.querySelector('.hint'); if(h) h.insertAdjacentHTML('afterend', '<p class="hint"><b>Copié tu link.</b> Si al abrir el ícono te lo pide, toca «Pegar el link copiado».</p>');
+      }).catch(()=>{}); }catch(e){}
+    }
     o.querySelector('#pwa-ok').onclick = ()=>o.remove();
     o.onclick = (e)=>{ if(e.target === o) o.remove(); };
   };
@@ -2985,7 +3052,7 @@ function abrirModalClave(id){
 function mostrarClaveCreada(t, pin){
   const link = `${baseLinkAprendiz()}?aprendiz=${t.id}`;
   const pri = (t.nombre||'').split(' ')[0];
-  const msg = `Hola ${pri}, este es tu acceso al panel de tareas del equipo creativo:\n${link}\nTu clave: ${pin}\nCon ella marcas «Empezar» y «Enviar a revisión» en tus tareas. Cuando la envías, yo la reviso y la apruebo.`;
+  const msg = `Hola ${pri}, este es tu acceso al panel de tareas del equipo creativo:\n${link}\nTu clave: ${pin}\nCon ella marcas «Empezar» y «Enviar a revisión» en tus tareas. Cuando la envías, yo la reviso y la apruebo.\nInstala la app en tu celular y toca «Activar avisos» para que te llegue una notificación cuando te ponga una tarea.`;
   const ov = el(`<div class="modal-overlay"><div class="modal" role="dialog" aria-modal="true" aria-label="Clave lista">
     <h3>Clave lista para ${esc(pri)}</h3>
     <div class="pin-grande" aria-label="Clave">${pin.split('').map(d=>`<span>${d}</span>`).join('')}</div>
